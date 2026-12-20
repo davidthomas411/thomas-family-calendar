@@ -1,0 +1,73 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {snapTo,lastCleaned,morningAfter,groupByDay,runsInRange,describe,dayKey,planRoute,stepKitten,stepDog,blocksRobot}=require('../robots');
+const at=(iso)=>new Date(iso).getTime()/1000;
+const runs=[
+  {id:'a',robot:'roomba',start:at('2026-12-17T15:00:00'),done:'stuck',runM:34,sqft:203,cells:[1,2],fit:0.9},
+  {id:'b',robot:'braava',start:at('2026-12-17T17:00:00'),done:'ok',runM:60,sqft:150,cells:[1,2]},
+  {id:'c',robot:'roomba',start:at('2026-12-05T10:00:00'),done:'ok',runM:44,sqft:264,cells:[],fit:0.4},
+];
+test('runs are grouped by local day, newest first',()=>{
+  const days=groupByDay(runs);
+  assert.deepEqual(days.map(d=>d.day),['2026-12-17','2026-12-05']);
+  assert.deepEqual(days[0].runs.map(r=>r.id),['b','a']);
+  assert.equal(dayKey(runs[2].start),'2026-12-05');
+});
+test('a range covers the chosen day and the days before it',()=>{
+  assert.deepEqual(runsInRange(runs,'2026-12-17',1).map(r=>r.id),['a','b']);
+  assert.deepEqual(runsInRange(runs,'2026-12-17',30).map(r=>r.id),['a','b','c']);
+  assert.deepEqual(runsInRange(runs,'2026-12-16',7),[]);
+});
+test('a run is described in plain words, including a missing map',()=>{
+  const names={roomba:'Roomba',braava:'Braava jet'};
+  assert.match(describe(runs[0],names),/^Roomba · .* · Got stuck · 34 min cleaning · 203 sq ft$/);
+  assert.match(describe(runs[2],names),/Finished .* no map saved$/);
+  assert.match(describe({...runs[2],cells:[1,2]},names),/placement uncertain$/);
+});
+test('the replay route starts and ends at the dock and reaches every cleaned patch',()=>{
+  const cells=[];for(let x=0;x<300;x+=10)for(let y=0;y<200;y+=10)cells.push(100+x,100+y);
+  const {route,reveal}=planRoute(cells,[1,1]);
+  assert.deepEqual(route[0],[100,100]);assert.deepEqual(route.at(-1),[100,100]);
+  assert.equal(reveal.length,cells.length/2);
+  assert.ok(Math.min(...reveal)>=1&&Math.max(...reveal)===route.length-2);
+  const hops=route.slice(1,-1).map((p,i)=>Math.hypot(p[0]-route[i][0],p[1]-route[i][1]));
+  assert.ok(hops.filter(h=>h>61).length<=3,'the robot should mostly move to a neighbouring patch');
+});
+test('a kitten trails the robot, and bolts when the robot drives at it',()=>{
+  const robot={x:0,y:0,heading:0};
+  const behind={x:-300,y:0,heading:0,mood:'stalk',timer:9,side:1,gap:85,target:{x:0,y:0}};
+  for(let i=0;i<100;i++)stepKitten(behind,robot,0.05,60,()=>0.5);
+  assert.equal(behind.mood,'stalk');assert.ok(Math.hypot(behind.x,behind.y)<110,'it closes in to trail the robot');
+  const ahead={x:60,y:0,heading:0,mood:'stalk',timer:9,side:1,gap:85,target:{x:0,y:0}};
+  stepKitten(ahead,robot,0.05,60,()=>0.5);assert.equal(ahead.mood,'flee');
+  for(let i=0;i<20;i++)stepKitten(ahead,robot,0.05,60,()=>0.5);
+  assert.ok(ahead.x>150,'it runs away from the robot');
+});
+test('the dog lies in the way, blocks the robot, then shuffles off',()=>{
+  const route=Array.from({length:60},(_,i)=>[i*30,0]),robot={x:0,y:0,heading:0};
+  const dog={x:200,y:200,heading:0,mood:'pick',timer:0,spot:-1,target:{x:0,y:0}};
+  for(let i=0;i<400&&dog.mood!=='lie';i++)stepDog(dog,robot,route,0,0.05,60,()=>0);
+  assert.equal(dog.mood,'lie');assert.deepEqual([dog.x,dog.y].map(Math.round),route[14]);
+  robot.x=dog.x-50;assert.equal(blocksRobot(dog,robot),true);
+  stepDog(dog,robot,route,12,0.05,60,()=>0);assert.equal(dog.mood,'startle');
+  for(let i=0;i<30;i++)stepDog(dog,robot,route,12,0.05,60,()=>0);
+  assert.equal(dog.mood,'shuffle');assert.equal(blocksRobot(dog,robot),false);
+  for(let i=0;i<200&&dog.mood!=='lie';i++)stepDog(dog,robot,route,12,0.05,60,()=>0);
+  assert.ok(Math.hypot(dog.x-robot.x,dog.y-robot.y)>100,'it ends up out of the way');
+});
+test('the home card names the last run, and the map shows itself once the morning after',()=>{
+  const cells=Array(300).fill(1),names={roomba:'Roomba'};
+  const ran=[{robot:'roomba',start:at('2026-12-17T15:00:00'),cells},{robot:'roomba',start:at('2026-12-18T09:00:00'),cells:[]}];
+  assert.equal(lastCleaned(ran,names,new Date('2026-12-18T08:00:00')).text,'Roomba cleaned yesterday');
+  assert.equal(lastCleaned(ran,names,new Date('2026-12-20T08:00:00')).text,'Roomba cleaned 3 days ago');
+  assert.equal(lastCleaned([],names),null);
+  assert.ok(morningAfter(ran,new Date('2026-12-18T07:30:00'),''));
+  assert.equal(morningAfter(ran,new Date('2026-12-18T07:30:00'),'2026-12-18'),null,'only once per day');
+  assert.equal(morningAfter(ran,new Date('2026-12-18T14:00:00'),''),null,'mornings only');
+  assert.equal(morningAfter(ran,new Date('2026-12-19T07:30:00'),''),null,'nothing cleaned the day before');
+});
+test('animals keep to the cleaned floor',()=>{
+  const snap=snapTo([[0,0],[30,0],[60,0]]);
+  assert.deepEqual(snap({x:40,y:5}),{x:40,y:5},'already on the floor');
+  assert.deepEqual(snap({x:200,y:150}),{x:60,y:0},'pulled back from beyond a wall');
+});

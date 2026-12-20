@@ -1,0 +1,19 @@
+.robots-view { position:relative; z-index:6; height:100%; display:flex; align-items:flex-start; justify-content:center; padding:clamp(14px,2vw,32px); overflow-y:auto; }
+.robots-card { width:100%; max-width:1200px; background:var(--panel-bg); border:1px solid var(--panel-border); border-radius:28px; box-shadow:0 24px 60px var(--panel-shadow); padding:clamp(16px,2vw,28px); display:flex; flex-direction:column; gap:14px; }
+.robots-header, .robots-controls { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.robots-title { font-size:1.65rem; letter-spacing:-.03em; color:var(--text-primary); margin:0; }
+.robots-nav, .robots-spans, .robots-toggles { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.robots-day { font-size:1rem; color:var(--text-primary); min-width:14ch; text-align:center; }
+.robots-spans button[aria-pressed="true"] { background:rgba(255,255,255,.45); }
+.robots-nav button:disabled { opacity:.35; cursor:default; }
+.robots-toggles label { display:inline-flex; align-items:center; gap:6px; font-size:.9rem; color:var(--text-primary); cursor:pointer; }
+.robots-dot { width:12px; height:12px; border-radius:50%; flex:none; display:inline-block; border:1px solid rgba(255,255,255,.8); }
+.robots-stage { position:relative; width:100%; border-radius:18px; overflow:hidden; background:#0b0d10; line-height:0; }
+.robots-stage img { width:100%; height:auto; display:block; }
+.robots-stage canvas { position:absolute; inset:0; width:100%; height:100%; }
+.robots-status { font-size:.9rem; color:var(--text-secondary); min-height:1.2em; }
+.robots-runs { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; font-size:.9rem; color:var(--text-primary); }
+.robots-runs li { display:flex; align-items:center; gap:8px; }
+@media(max-width:600px) { .robots-title { font-size:1.35rem; } .robots-day { min-width:0; } }
+.robots-preview .meal-label { display:flex; align-items:center; gap:6px; }
+.robots-icon { width:16px; height:16px; flex:none; }
