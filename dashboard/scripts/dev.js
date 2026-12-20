@@ -11,6 +11,14 @@ http.createServer(async (req, res) => {
     if (req.method !== 'GET') { res.writeHead(405); res.end('Local preview is read-only.'); return; }
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/calendar') { await calendar(req, res); return; }
+    if (url.pathname === '/api/robots') {
+      // Recorded robot data and the private floor plan live outside the deployed app (relay/, git-ignored).
+      const relay = path.resolve(root, '..', 'relay');
+      const asset = url.searchParams.get('asset') || '', sprite = /^sprite-([a-z0-9_]+)$/.exec(asset);
+      const file = asset === 'floorplan' ? path.join(relay, 'plan', 'floorplan.jpg') : sprite ? path.join(relay, 'plan', 'sprites', `${sprite[1]}.png`) : path.join(relay, 'recordings', 'robots.json');
+      if (!fs.existsSync(file)) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end('{"error":"No recorded robot data."}'); return; }
+      res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/json', 'Cache-Control': 'no-store' }); fs.createReadStream(file).pipe(res); return;
+    }
     if (['/api/events', '/api/todos', '/api/calendar-settings'].includes(url.pathname)) {
       const upstream = await fetch(`https://thomas-family-calendar-two.vercel.app${url.pathname}`, { signal: AbortSignal.timeout(15000) });
       res.writeHead(upstream.status, { 'Content-Type': 'application/json' }); res.end(await upstream.text()); return;

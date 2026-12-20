@@ -6,3 +6,6 @@ staged/
 .env.local
 .vercel
 .env*.local
+
+# robot cleaning map: private floor plan, recordings and tools stay out of the repo
+relay/
