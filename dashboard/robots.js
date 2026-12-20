@@ -63,6 +63,130 @@
     route.push(route[0]);                                              // drive home at the end
     return { route, reveal: owner.map((o) => rank[o]) };               // reveal[i]: route step at which fine cell i gets cleaned
   };
+  // ---- Walkable floor ------------------------------------------------------------------------
+  // A grid of open floor from the 3D scan (walls and furniture excluded). The animals and the robot steer along
+  // A* paths over it, smoothed by line of sight, and a step that would enter a blocked cell is refused.
+  const createNav = (walk) => {
+    if (!walk || !walk.data) return null;
+    const { cell, cols, rows } = walk;
+    const bytes = typeof atob === 'function' ? Uint8Array.from(atob(walk.data), (ch) => ch.charCodeAt(0)) : Uint8Array.from(Buffer.from(walk.data, 'base64'));
+    const raw = (c, r) => c >= 0 && r >= 0 && c < cols && r < rows && ((bytes[(r * cols + c) >> 3] >> ((r * cols + c) & 7)) & 1) === 1;
+    // keep only the largest piece of floor that is connected the way paths move (8 neighbours, no squeezing
+    // diagonally past a corner), so every spot an animal is sent to can actually be reached
+    const ok = new Uint8Array(cols * rows);
+    {
+      const label = new Int32Array(cols * rows); let best = 0, bestSize = 0;
+      for (let k0 = 0; k0 < cols * rows; k0 += 1) {
+        if (label[k0] || !raw(k0 % cols, Math.floor(k0 / cols))) continue;
+        const id = k0 + 1, stack = [k0]; label[k0] = id; let n = 0;
+        while (stack.length) {
+          const k = stack.pop(), c = k % cols, r = Math.floor(k / cols); n += 1;
+          for (let dr = -1; dr <= 1; dr += 1) for (let dc = -1; dc <= 1; dc += 1) {
+            if ((!dr && !dc) || !raw(c + dc, r + dr) || (dc && dr && (!raw(c + dc, r) || !raw(c, r + dr)))) continue;
+            const kk = (r + dr) * cols + c + dc;
+            if (!label[kk]) { label[kk] = id; stack.push(kk); }
+          }
+        }
+        if (n > bestSize) { bestSize = n; best = id; }
+      }
+      for (let k = 0; k < cols * rows; k += 1) ok[k] = label[k] === best ? 1 : 0;
+    }
+    const open = (c, r) => c >= 0 && r >= 0 && c < cols && r < rows && ok[r * cols + c] === 1;
+    const cellOf = (p) => [Math.floor(p.x / cell), Math.floor(p.y / cell)];
+    const centre = (c, r) => ({ x: (c + 0.5) * cell, y: (r + 0.5) * cell });
+    const walkable = (p) => { const [c, r] = cellOf(p); return open(c, r); };
+    // nearest open cell centre (spiral search), or the point itself when it is already on open floor
+    const nearest = (p) => {
+      if (walkable(p)) return { x: p.x, y: p.y };
+      const [c0, r0] = cellOf(p);
+      for (let ring = 1; ring < Math.max(cols, rows); ring += 1) {
+        let best = null, bestD = Infinity;
+        for (let dc = -ring; dc <= ring; dc += 1) for (let dr = -ring; dr <= ring; dr += 1) {
+          if (Math.max(Math.abs(dc), Math.abs(dr)) !== ring || !open(c0 + dc, r0 + dr)) continue;
+          const q = centre(c0 + dc, r0 + dr), d = (q.x - p.x) ** 2 + (q.y - p.y) ** 2;
+          if (d < bestD) { bestD = d; best = q; }
+        }
+        if (best) return best;
+      }
+      return { x: p.x, y: p.y };
+    };
+    // straight line stays on open floor: exact walk through every cell the segment touches
+    // (Amanatides-Woo traversal; passing exactly through a corner needs both side cells open)
+    const clear = (a, b) => {
+      const x0 = a.x / cell, y0 = a.y / cell, x1 = b.x / cell, y1 = b.y / cell, dx = x1 - x0, dy = y1 - y0;
+      let c = Math.floor(x0), r = Math.floor(y0);
+      const ec = Math.floor(x1), er = Math.floor(y1), sc = Math.sign(dx), sr = Math.sign(dy);
+      const tdx = dx ? Math.abs(1 / dx) : Infinity, tdy = dy ? Math.abs(1 / dy) : Infinity;
+      let tx = dx ? (sc > 0 ? c + 1 - x0 : x0 - c) * tdx : Infinity, ty = dy ? (sr > 0 ? r + 1 - y0 : y0 - r) * tdy : Infinity;
+      for (let guard = 0; guard < 4 * (cols + rows); guard += 1) {
+        if (!open(c, r)) return false;
+        if ((c === ec && r === er) || Math.min(tx, ty) >= 1 - 1e-9) return true;   // reached the end (possibly on a cell edge)
+        if (Math.abs(tx - ty) < 1e-9) {
+          if (!open(c + sc, r) || !open(c, r + sr)) return false;
+          c += sc; r += sr; tx += tdx; ty += tdy;
+        } else if (tx < ty) { c += sc; tx += tdx; } else { r += sr; ty += tdy; }
+        if (tx > 1 + tdx && ty > 1 + tdy) return open(ec, er);
+      }
+      return open(ec, er);
+    };
+    // A* over 8-connected cells (no cutting corners), returns cell-centre waypoints ending at `b`
+    const path = (a, b) => {
+      const [sc, sr] = cellOf(nearest(a)), [gc, gr] = cellOf(b), start = sr * cols + sc, goal = gr * cols + gc;
+      if (start === goal) return [b];
+      const g = new Float32Array(cols * rows).fill(Infinity), from = new Int32Array(cols * rows).fill(-1), closed = new Uint8Array(cols * rows);
+      const heap = [], push = (k, f) => { heap.push([f, k]); let i = heap.length - 1; while (i) { const j = (i - 1) >> 1; if (heap[j][0] <= heap[i][0]) break; [heap[i], heap[j]] = [heap[j], heap[i]]; i = j; } };
+      const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[i], heap[m]] = [heap[m], heap[i]]; i = m; } } return top; };
+      const h = (k) => { const c = k % cols, r = Math.floor(k / cols), dc = Math.abs(c - gc), dr = Math.abs(r - gr); return Math.max(dc, dr) + 0.414 * Math.min(dc, dr); };
+      g[start] = 0; push(start, h(start));
+      while (heap.length) {
+        const [, k] = pop();
+        if (closed[k]) continue; closed[k] = 1;
+        if (k === goal) break;
+        const c = k % cols, r = Math.floor(k / cols);
+        for (let dr = -1; dr <= 1; dr += 1) for (let dc = -1; dc <= 1; dc += 1) {
+          if (!dr && !dc) continue;
+          const cc = c + dc, rr = r + dr;
+          if (!open(cc, rr) || (dc && dr && (!open(c + dc, r) || !open(c, r + dr)))) continue;
+          const kk = rr * cols + cc, cost = g[k] + (dc && dr ? 1.414 : 1);
+          if (cost < g[kk]) { g[kk] = cost; from[kk] = k; push(kk, cost + h(kk)); }
+        }
+      }
+      if (from[goal] < 0) return [b];
+      const out = []; for (let k = goal; k !== start && k >= 0; k = from[k]) out.push(centre(k % cols, Math.floor(k / cols)));
+      out.reverse(); out[out.length - 1] = b;
+      return out;
+    };
+    // where to head now on the way to `target`: straight there if the way is clear, else along a cached path
+    const waypoint = (who, target) => {
+      const goal = nearest(target);
+      if (clear(who, goal)) { who.navPath = null; return goal; }
+      const key = cellOf(goal).join();
+      const pull = () => {                                                 // string-pull: skip corners already in sight
+        while (who.navPath.length > 1 && clear(who, who.navPath[1])) who.navPath.shift();
+        if (who.navPath.length > 1 && Math.hypot(who.navPath[0].x - who.x, who.navPath[0].y - who.y) < cell * 0.6 && clear(who, who.navPath[1])) who.navPath.shift();
+      };
+      if (!who.navPath || who.navKey !== key || !who.navPath.length) { who.navPath = path(who, goal); who.navKey = key; }
+      pull();
+      if (!clear(who, who.navPath[0])) {                                   // drifted off the path: re-plan from here
+        who.navPath = path(who, goal); pull();
+        if (!clear(who, who.navPath[0])) {
+          const [c, r] = cellOf(who);
+          if (open(c, r)) return centre(c, r);                             // step back to the middle of this cell first
+        }
+      }
+      return who.navPath[0] || goal;
+    };
+    // refuse a step into a blocked cell; slide along the wall when one axis is still free
+    const constrain = (who, prev) => {
+      if (!walkable(prev) || clear(prev, who)) return;                    // the whole step is on open floor (or it is escaping an obstacle)
+      const alongX = { x: who.x, y: prev.y }, alongY = { x: prev.x, y: who.y };
+      if (clear(prev, alongX)) { who.y = prev.y; return; }                // slide along the wall
+      if (clear(prev, alongY)) { who.x = prev.x; return; }
+      who.x = prev.x; who.y = prev.y;
+    };
+    return { walkable, nearest, clear, path, waypoint, constrain };
+  };
+
   // ---- Animal motion -----------------------------------------------------------------------
   // Built like game-animal locomotion: an animal turns before it moves, accelerates and brakes instead of
   // jumping to speed, bobs with a gait tied to the distance it has covered, squashes before a leap and
@@ -92,9 +216,11 @@
   // Move an animal toward a point: turn first, speed up only when roughly facing it, slow down on arrival.
   // Returns true once it has arrived.
   const locomote = (a, target, maxSpeed, dt, p) => {
-    const dist = distance(a, target);
+    const goal = a.nav ? a.nav.nearest(target) : target;                 // the reachable spot closest to the target
+    const dist = distance(a, goal);
     if (dist < p.arrive) { a.speed = approach(a.speed, 0, p.decel, dt); return true; }
-    const off = turnToward(a, angleTo(a, target), p.turnRate * (a.speed < 10 ? 1 : 0.55), dt);
+    const steer = a.nav ? a.nav.waypoint(a, goal) : goal;                // next corner on a path around walls and furniture
+    const off = turnToward(a, angleTo(a, steer), p.turnRate * (a.speed < 10 ? 1 : 0.55), dt);
     const facing = Math.max(0, 1 - off / p.turnTolerance), slow = Math.min(1, dist / p.slowRadius);
     const want = maxSpeed * facing * Math.max(slow, 0.15);
     a.speed = approach(a.speed, want, want > a.speed ? p.accel : p.decel, dt);
@@ -279,7 +405,7 @@
     const yesterday = dayKey(now.getTime() / 1000 - 86400);
     return [...missions].sort((a, b) => b.cells.length - a.cells.length).find((m) => replayable(m) && dayKey(m.start) === yesterday) || null;
   };
-  if (typeof module !== 'undefined' && module.exports) module.exports = { newAnimal, locomote, dogLying, firstReplayableDay, replayable, snapTo, lastCleaned, morningAfter, dayKey, groupByDay, runsInRange, describe, planRoute, stepKitten, stepDog, blocksRobot };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { createNav, newAnimal, locomote, dogLying, firstReplayableDay, replayable, snapTo, lastCleaned, morningAfter, dayKey, groupByDay, runsInRange, describe, planRoute, stepKitten, stepDog, blocksRobot };
   if (typeof document === 'undefined') return;
 
   const $ = (id) => document.getElementById(id);
@@ -456,14 +582,17 @@
     if (!run) return;
     const dock = data.robots.find((r) => r.id === run.robot).dock, plan = planRoute(run.cells, dock);
     const home = { x: dock[0] * 100, y: dock[1] * 100 };
+    const nav = createNav(data.walk);
+    const onFloor = (x, y) => (nav ? nav.nearest({ x, y }) : { x, y });
+    const routeSnap = snapTo(plan.route);
     replay = {
-      run, plan, snap: snapTo(plan.route), at: 0, time: 0, playing: true, speed: Math.min(160, Math.max(60, plan.route.length * 30 / 60)),   // centimetres per second: the run plays in about a minute, never faster than a brisk walk
+      run, plan, nav, snap: nav ? (t) => nav.nearest(routeSnap(t)) : routeSnap, at: 0, time: 0, playing: true, speed: Math.min(160, Math.max(60, plan.route.length * 30 / 60)),   // centimetres per second: the run plays in about a minute, never faster than a brisk walk
       robot: { ...home, heading: 0, speed: 0 },
       cats: [
-        Object.assign(newAnimal(home.x - 90, home.y + 60, 0.4, 'sit'), { timer: 1.5, side: 1, gap: 85, fur: '#8a8f98', sprite: 'cat1' }),
-        Object.assign(newAnimal(home.x - 60, home.y - 90, -0.6, 'sit'), { timer: 3, side: -1, gap: 120, fur: '#2f2f33', sprite: 'cat2' }),
+        Object.assign(newAnimal(onFloor(home.x - 90, home.y + 60).x, onFloor(home.x - 90, home.y + 60).y, 0.4, 'sit'), { timer: 1.5, side: 1, gap: 85, fur: '#8a8f98', sprite: 'cat1', nav }),
+        Object.assign(newAnimal(onFloor(home.x - 60, home.y - 90).x, onFloor(home.x - 60, home.y - 90).y, -0.6, 'sit'), { timer: 3, side: -1, gap: 120, fur: '#2f2f33', sprite: 'cat2', nav }),
       ],
-      dog: Object.assign(newAnimal(home.x + 150, home.y + 40, 2.4, 'pick'), { spot: -1 }),
+      dog: Object.assign(newAnimal(onFloor(home.x + 150, home.y + 40).x, onFloor(home.x + 150, home.y + 40).y, 2.4, 'pick'), { spot: -1, nav }),
     };
     let last = performance.now();
     const tick = (now) => {
@@ -478,12 +607,17 @@
   const advance = (dt) => {
     const { route } = replay.plan, robot = replay.robot;
     replay.time += dt;
+    const animals = [...replay.cats, replay.dog], prev = animals.map((a) => ({ x: a.x, y: a.y }));
     replay.cats.forEach((cat) => stepKitten(cat, robot, dt, replay.speed, Math.random, replay.snap));
     stepDog(replay.dog, robot, route, replay.at, dt, replay.speed, Math.random, replay.snap);
+    if (replay.nav) animals.forEach((a, i) => replay.nav.constrain(a, prev[i]));   // nobody steps into a wall or furniture
     if (blocksRobot(replay.dog, robot)) { robot.speed = 0; return; }   // nose to nose with the dog: wait
     const next = route[Math.min(route.length - 1, Math.floor(replay.at) + 1)];
     const before = { x: robot.x, y: robot.y };
-    if (moveToward(robot, { x: next[0], y: next[1] }, replay.speed * dt)) replay.at = Math.floor(replay.at) + 1;
+    const goal = replay.nav ? replay.nav.nearest({ x: next[0], y: next[1] }) : { x: next[0], y: next[1] };
+    moveToward(robot, replay.nav ? replay.nav.waypoint(robot, goal) : goal, replay.speed * dt);   // around walls between patches
+    if (replay.nav) replay.nav.constrain(robot, before);
+    if (distance(robot, goal) < 2) replay.at = Math.floor(replay.at) + 1;
     robot.speed = distance(before, robot) / Math.max(dt, 1e-3);
     if (replay.at >= route.length - 1) replay.playing = false;          // back on the dock
   };

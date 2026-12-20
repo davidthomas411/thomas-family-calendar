@@ -65,4 +65,35 @@ const placeMission = (robot, umf, config, grid = decodeGrid(config.grid)) => {
   return { cells, cell: Math.round(cov.resolution * Math.max(b.sx, b.sy) * 1000) / 1000 };
 };
 
-module.exports = { decodeGrid, cellScore, coverageOf, anchoredFit, placeMission };
+// Walkable floor for the replay's animals, on the plan image in `cellCm` squares (row = down, col = right):
+// open floor at least ~7 cm clear of anything solid, keeping only the largest connected piece (no pockets under furniture).
+const walkGrid = (config, { cellCm = 10, threshold = 0.5 } = {}, grid = decodeGrid(config.grid)) => {
+  const cols = Math.round(config.plan.widthM * 100 / cellCm), rows = Math.round(config.plan.heightM * 100 / cellCm);
+  const open = new Uint8Array(cols * rows);
+  for (let r = 0; r < rows; r += 1) for (let c = 0; c < cols; c += 1) {
+    const x = config.plan.x1 - (r + 0.5) * cellCm / 100, y = config.plan.y1 - (c + 0.5) * cellCm / 100;
+    open[r * cols + c] = cellScore(grid, x, y) >= threshold ? 1 : 0;
+  }
+  // largest 8-connected component
+  const label = new Int32Array(cols * rows), sizes = [0];
+  for (let start = 0; start < open.length; start += 1) {
+    if (!open[start] || label[start]) continue;
+    const id = sizes.length, stack = [start]; label[start] = id; let n = 0;
+    while (stack.length) {
+      const k = stack.pop(); n += 1; const r = Math.floor(k / cols), c = k % cols;
+      for (let dr = -1; dr <= 1; dr += 1) for (let dc = -1; dc <= 1; dc += 1) {
+        const rr = r + dr, cc = c + dc;
+        if (rr < 0 || cc < 0 || rr >= rows || cc >= cols) continue;
+        const kk = rr * cols + cc;
+        if (open[kk] && !label[kk]) { label[kk] = id; stack.push(kk); }
+      }
+    }
+    sizes.push(n);
+  }
+  const keep = sizes.indexOf(Math.max(...sizes));
+  const bits = Buffer.alloc(Math.ceil(cols * rows / 8));
+  for (let k = 0; k < open.length; k += 1) if (label[k] === keep && keep > 0) bits[k >> 3] |= 1 << (k & 7);
+  return { cell: cellCm, cols, rows, data: bits.toString('base64') };
+};
+
+module.exports = { decodeGrid, cellScore, coverageOf, anchoredFit, placeMission, walkGrid };

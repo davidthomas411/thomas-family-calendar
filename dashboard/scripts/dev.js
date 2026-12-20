@@ -17,6 +17,11 @@ http.createServer(async (req, res) => {
       const asset = url.searchParams.get('asset') || '', sprite = /^sprite-([a-z0-9_]+)$/.exec(asset);
       const file = asset === 'floorplan' ? path.join(relay, 'plan', 'floorplan.jpg') : asset === 'sheets' ? path.join(relay, 'plan', 'sprites', 'sheets.json') : sprite ? path.join(relay, 'plan', 'sprites', `${sprite[1]}.png`) : path.join(relay, 'recordings', 'robots.json');
       if (!fs.existsSync(file)) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end('{"error":"No recorded robot data."}'); return; }
+      if (!asset && fs.existsSync(path.join(relay, 'plan', 'robot_config.json'))) {      // add the walkable-floor grid, as the real API does
+        const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+        data.walk = require('../lib/robot-placement').walkGrid(JSON.parse(fs.readFileSync(path.join(relay, 'plan', 'robot_config.json'), 'utf8')));
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); return;
+      }
       res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/json', 'Cache-Control': 'no-store' }); fs.createReadStream(file).pipe(res); return;
     }
     if (['/api/events', '/api/todos', '/api/calendar-settings'].includes(url.pathname)) {

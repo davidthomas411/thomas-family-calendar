@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {newAnimal,locomote,dogLying,firstReplayableDay,snapTo,lastCleaned,morningAfter,groupByDay,runsInRange,describe,dayKey,planRoute,stepKitten,stepDog,blocksRobot}=require('../robots');
+const {createNav,newAnimal,locomote,dogLying,firstReplayableDay,snapTo,lastCleaned,morningAfter,groupByDay,runsInRange,describe,dayKey,planRoute,stepKitten,stepDog,blocksRobot}=require('../robots');
 const at=(iso)=>new Date(iso).getTime()/1000;
 const many=Array(600).fill(1);
 const runs=[
@@ -88,4 +88,25 @@ test('the map opens on the newest day whose run is big enough to replay',()=>{
   assert.equal(firstReplayableDay(days),1);
   assert.equal(firstReplayableDay(groupByDay([{id:'t',robot:'braava',start:at('2026-12-19T14:00:00'),cells:tiny}])),0,'falls back to the newest day');
   assert.match(describe({robot:'braava',start:at('2026-12-19T14:00:00'),done:'cncl',runM:2,sqft:1,cells:tiny},{braava:'Braava jet'}),/too short to replay$/);
+});
+// A 10 x 6 cell room (10 cm cells) split by a wall at column 5 with a doorway at row 4.
+const testWalk=(()=>{const cols=10,rows=6,b=Buffer.alloc(Math.ceil(cols*rows/8));
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){const k=r*cols+c;if(c!==5||r===4)b[k>>3]|=1<<(k&7);}
+  return {cell:10,cols,rows,data:b.toString('base64')};})();
+test('the navigator knows walls, finds the doorway, and refuses steps into a wall',()=>{
+  const nav=createNav(testWalk);
+  assert.equal(nav.walkable({x:55,y:15}),false,'the wall');assert.equal(nav.walkable({x:55,y:45}),true,'the doorway');
+  assert.equal(nav.clear({x:15,y:15},{x:85,y:15}),false,'no straight line through the wall');
+  const p=nav.path({x:15,y:15},{x:85,y:15});
+  assert.ok(p.some(q=>Math.floor(q.y/10)===4&&Math.floor(q.x/10)===5),'the path goes through the doorway');
+  const who={x:45,y:15};nav.constrain(Object.assign(who,{x:56,y:15}),{x:45,y:15});
+  assert.deepEqual([who.x,who.y],[45,15],'a step into the wall is refused');
+  assert.ok(nav.walkable(nav.nearest({x:55,y:15})),'a point in the wall snaps to open floor');
+  assert.equal(nav.clear({x:15,y:15},{x:30,y:20}),true,'a line ending exactly on a cell corner is fine');
+});
+test('an animal walking to the far side goes round through the doorway, never into the wall',()=>{
+  const nav=createNav(testWalk),p={turnRate:8,turnTolerance:1.1,accel:700,decel:1100,arrive:6,slowRadius:40,stride:24};
+  const a=Object.assign(newAnimal(15,15,0,'walk'),{nav});let arrived=false;
+  for(let i=0;i<600&&!arrived;i++){const prev={x:a.x,y:a.y};arrived=locomote(a,{x:85,y:15},120,1/30,p);nav.constrain(a,prev);assert.ok(nav.walkable(a),`stayed on open floor (step ${i})`);}
+  assert.ok(arrived,'it reached the other side');
 });

@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { verifyToken } = require('../lib/auth');
 const { createClient } = require('../lib/irobot');
 const { syncRobots } = require('../lib/robot-sync');
+const { walkGrid } = require('../lib/robot-placement');
 const { createStore } = require('../lib/robot-store');
 
 const DAY = 86400000, KEEP_DAYS = 120, SYNC_GAP_MS = 2 * 60 * 60 * 1000;
@@ -72,6 +73,7 @@ module.exports = async (req, res) => {
       plan: { widthM: config.plan.widthM, heightM: config.plan.heightM, image: `/api/robots?asset=floorplan&v=${versions.floorplan}` },
       sprites,
       sheets,
+      walk: walkGrid(config),                                            // where the replay's animals may walk
       robots: config.robots.map((r) => ({ id: r.id, name: (state.names && state.names[r.id]) || r.name, dock: r.dock })),
       missions,
       syncedAt: state.lastSyncAt || 0,
