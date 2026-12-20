@@ -5,7 +5,7 @@ const {createStore}=require('../lib/robot-store');
 const fakeBlob=()=>{
   const blobs=new Map();let n=0,clock=1e12;
   const lib={
-    async put(pathname,body,opts){const key=opts.addRandomSuffix?pathname.replace(/(\.[a-z]+)$/,`-${++n}$1`):pathname;   // Vercel puts the suffix before the extensionif(!opts.addRandomSuffix&&blobs.has(key)&&!opts.allowOverwrite)throw Error('exists');blobs.set(key,{body:Buffer.from(body),type:opts.contentType,at:++clock});return {url:`https://blob.test/${key}`};},
+    async put(pathname,body,opts){const key=opts.addRandomSuffix?pathname.replace(/(\.[a-z]+)$/,`-${++n}$1`):pathname; /* Vercel puts the suffix before the extension */ if(!opts.addRandomSuffix&&blobs.has(key)&&!opts.allowOverwrite)throw Error('exists');blobs.set(key,{body:Buffer.from(body),type:opts.contentType,at:++clock});return {url:`https://blob.test/${key}`};},
     async head(pathname){if(!blobs.has(pathname)){const e=Error('not found');e.name='BlobNotFoundError';throw e;}return {url:`https://blob.test/${pathname}`};},
     async del(urls){for(const url of [].concat(urls))blobs.delete(url.replace('https://blob.test/',''));},
     async list({prefix}){return {blobs:[...blobs.entries()].filter(([k])=>k.startsWith(prefix)).map(([k,b])=>({pathname:k,url:`https://blob.test/${k}`,uploadedAt:new Date(b.at).toISOString()}))};},
