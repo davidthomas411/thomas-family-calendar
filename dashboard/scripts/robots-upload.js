@@ -10,6 +10,7 @@ const relay = path.resolve(process.argv[2] || path.join(__dirname, '..', '..', '
 if (!process.env.BLOB_READ_WRITE_TOKEN) { console.error('Set BLOB_READ_WRITE_TOKEN first (Vercel project, Settings, Environment Variables).'); process.exit(1); }
 const files = [['floorplan', 'image/jpeg', path.join(relay, 'plan', 'floorplan.jpg')], ['config', 'application/json', path.join(relay, 'plan', 'robot_config.json')]];
 const spriteDir = path.join(relay, 'plan', 'sprites');
+if (fs.existsSync(path.join(spriteDir, 'sheets.json'))) files.push(['sheets', 'application/json', path.join(spriteDir, 'sheets.json')]);
 for (const f of fs.existsSync(spriteDir) ? fs.readdirSync(spriteDir) : []) if (/^[a-z0-9_]+\.png$/.test(f)) files.push([`sprite-${f.slice(0, -4)}`, 'image/png', path.join(spriteDir, f)]);
 (async () => {
   const store = createStore();
