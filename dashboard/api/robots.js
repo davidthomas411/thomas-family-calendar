@@ -52,7 +52,7 @@ module.exports = async (req, res) => {
     if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
     const assetName = url.searchParams.get('asset');
     if (assetName) {
-      if (!/^(floorplan|sprite-[a-z0-9_]+)$/.test(assetName)) return send(res, 404, { error: 'Not found' });
+      if (!/^(floorplan|sheets|sprite-[a-z0-9_]+)$/.test(assetName)) return send(res, 404, { error: 'Not found' });
       const asset = await store.getAsset(assetName);
       if (!asset) return send(res, 404, { error: 'Not found' });
       res.statusCode = 200; res.setHeader('Content-Type', asset.content_type);
@@ -66,9 +66,12 @@ module.exports = async (req, res) => {
     const config = JSON.parse(configRow.data.toString('utf8'));   // placement config, uploaded with scripts/robots-upload.js
     const sprites = {};
     for (const [name, version] of Object.entries(versions)) if (name.startsWith('sprite-')) sprites[name.slice(7)] = `/api/robots?asset=${name}&v=${version}`;
+    let sheets = null;                                                   // sprite-sheet manifest: which frames of each sheet make up each clip
+    if (versions.sheets) { const row = await store.getAsset('sheets'); if (row) { try { sheets = JSON.parse(row.data.toString('utf8')); } catch (error) { sheets = null; } } }
     return send(res, 200, {
       plan: { widthM: config.plan.widthM, heightM: config.plan.heightM, image: `/api/robots?asset=floorplan&v=${versions.floorplan}` },
       sprites,
+      sheets,
       robots: config.robots.map((r) => ({ id: r.id, name: (state.names && state.names[r.id]) || r.name, dock: r.dock })),
       missions,
       syncedAt: state.lastSyncAt || 0,

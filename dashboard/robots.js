@@ -412,9 +412,33 @@
   };
   const drawRobot = (ctx, scale, robot, kind) => stamp(ctx, scale, { ...robot, speed: 0, phase: 0 }, kind === 'braava' ? 'braava' : 'roomba', null, kind === 'braava' ? 34 : 44,
     { sway: 0, fallback: () => { oval(ctx, 0, 0, 22, 22, '#23272e'); oval(ctx, 14, 0, 3, 3, '#6ee7a0'); } });
-  const drawCat = (ctx, scale, cat) => stamp(ctx, scale, cat, cat.sprite, `${cat.sprite}_head`, 62, { trot: 150, sway: 0.08, fallback: () => { oval(ctx, 0, 0, 22, 11, cat.fur); oval(ctx, 22, 0, 10, 10, cat.fur); } });
+  const drawCat = (ctx, scale, cat) => {
+    const moving = ['stalk', 'flee', 'recoil'].includes(cat.state);
+    if (drawFromSheet(ctx, scale, cat, 'cat', moving ? ['walk'] : cat.state === 'windup' || cat.state === 'crouch' ? ['crouch', 'sit', 'stand'] : cat.state === 'pounce' ? ['leap', 'walk'] : ['sit', 'stand', 'walk'], 46, cat.lift ? 3 + cat.lift : 3)) return;
+    return stamp(ctx, scale, cat, cat.sprite, `${cat.sprite}_head`, 62, { trot: 150, sway: 0.08, fallback: () => { oval(ctx, 0, 0, 22, 11, cat.fur); oval(ctx, 22, 0, 10, 10, cat.fur); } });
+  };
+  // Sprite sheets (frames of real footage): pick the clip for the animal's state and the frame for its gait phase.
+  const sheetClip = (manifest, names) => names.map((n) => manifest.clips[n]).find(Boolean);
+  const drawFromSheet = (ctx, scale, who, animal, names, length, lift = 3) => {
+    const manifest = data.sheets && data.sheets[animal], img = sprites[`${animal}_sheet`];
+    if (!manifest || !img) return false;
+    const clip = sheetClip(manifest, names); if (!clip) return false;
+    const count = clip.to - clip.from + 1;
+    const frame = clip.from + (count > 1 ? Math.floor(((who.phase || 0) % 1 + 1) % 1 * count) % count : 0);
+    const size = length * scale * manifest.frame / manifest.bodyPx;      // the body is bodyPx long inside a frame-px square
+    ctx.save(); ctx.translate(who.x * scale, who.y * scale);
+    ctx.save(); ctx.translate(lift * scale * 0.5, lift * scale * 0.9); ctx.rotate(who.heading);
+    ctx.filter = `blur(${Math.max(1, (2 + lift * 0.8) * scale)}px)`; ctx.globalAlpha = 0.35; ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.ellipse(0, 0, size * 0.36, size * 0.2, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+    ctx.rotate(who.heading + (who.wiggle || 0)); ctx.scale(who.stretch || 1, 1 / Math.sqrt(who.stretch || 1));
+    ctx.drawImage(img, frame * manifest.frame, 0, manifest.frame, manifest.frame, -size / 2, -size / 2, size, size);
+    ctx.restore();
+    return true;
+  };
   const drawDog = (ctx, scale, dog) => {
     const lying = dogLying(dog);
+    const moving = dog.state === 'walk' || dog.state === 'shuffle' || dog.state === 'circle';
+    if (drawFromSheet(ctx, scale, dog, 'dog', moving ? ['walk'] : dog.state === 'startle' ? ['lookup', 'walk'] : ['stand', 'walk'], 95, lying ? 1 : 3)) return;
     stamp(ctx, scale, lying ? { ...dog, speed: 0, phase: 0 } : dog, lying ? 'dog_lie' : 'dog_stand', 'dog_head', 125,
       { pivot: 'dog', trot: 110, sway: 0.06, breathe: lying, fallback: () => { oval(ctx, 0, 0, 46, 20, '#e8cc86'); oval(ctx, 50, 0, 16, 14, '#ecd391'); } });
   };
