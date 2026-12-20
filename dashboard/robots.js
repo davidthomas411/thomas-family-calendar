@@ -24,12 +24,17 @@
     const start = end - span * 86400;
     return missions.filter((m) => m.start > start && m.start <= end);
   };
+  const REPLAY_MIN_CELLS = 200;                                          // a run smaller than this is too short to replay
+  const replayable = (m) => m.cells.length > REPLAY_MIN_CELLS;
+  // The day to open on: the newest day with a run worth replaying, else the newest day.
+  const firstReplayableDay = (days) => Math.max(0, days.findIndex((d) => d.runs.some(replayable)));
   const describe = (m, names) => {
     const time = new Date(m.start * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     const parts = [`${names[m.robot] || m.robot} · ${time}`, OUTCOMES[m.done] || m.done || ''];
     if (m.runM) parts.push(`${m.runM} min cleaning`);
     if (m.sqft) parts.push(`${m.sqft} sq ft`);
     if (!m.cells.length) parts.push('no map saved');
+    else if (!replayable(m)) parts.push('too short to replay');
     else if (typeof m.fit === 'number' && m.fit < 0.7) parts.push('placement uncertain');
     return parts.filter(Boolean).join(' · ');
   };
@@ -121,7 +126,7 @@
   const blocksRobot = (dog, robot) => dog.mood !== 'shuffle' && distance(dog, robot) < 55;
   // Home card text: the most recent run that left a map.
   const lastCleaned = (missions, names, now = new Date()) => {
-    const run = [...missions].sort((a, b) => b.start - a.start).find((m) => m.cells.length > 200);
+    const run = [...missions].sort((a, b) => b.start - a.start).find(replayable);
     if (!run) return null;
     const days = Math.round((new Date(`${dayKey(now.getTime() / 1000)}T12:00:00`) - new Date(`${dayKey(run.start)}T12:00:00`)) / 86400000);
     const when = days === 0 ? 'today' : days === 1 ? 'yesterday' : days < 7 ? `${days} days ago` : new Date(run.start * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
@@ -132,9 +137,9 @@
     const today = dayKey(now.getTime() / 1000);
     if (now.getHours() < 5 || now.getHours() >= 11 || shownDay === today) return null;
     const yesterday = dayKey(now.getTime() / 1000 - 86400);
-    return [...missions].sort((a, b) => b.cells.length - a.cells.length).find((m) => m.cells.length > 200 && dayKey(m.start) === yesterday) || null;
+    return [...missions].sort((a, b) => b.cells.length - a.cells.length).find((m) => replayable(m) && dayKey(m.start) === yesterday) || null;
   };
-  if (typeof module !== 'undefined' && module.exports) module.exports = { snapTo, lastCleaned, morningAfter, dayKey, groupByDay, runsInRange, describe, planRoute, stepKitten, stepDog, blocksRobot };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { firstReplayableDay, replayable, snapTo, lastCleaned, morningAfter, dayKey, groupByDay, runsInRange, describe, planRoute, stepKitten, stepDog, blocksRobot };
   if (typeof document === 'undefined') return;
 
   const $ = (id) => document.getElementById(id);
@@ -265,7 +270,7 @@
   const startReplay = () => {
     stopReplay();
     if (!data || !days.length || span !== 1) return;
-    const run = days[index].runs.filter((m) => m.cells.length > 200 && !hidden.has(m.robot)).sort((a, b) => b.cells.length - a.cells.length)[0];
+    const run = days[index].runs.filter((m) => replayable(m) && !hidden.has(m.robot)).sort((a, b) => b.cells.length - a.cells.length)[0];
     if (!run) return;
     const dock = data.robots.find((r) => r.id === run.robot).dock, plan = planRoute(run.cells, dock);
     const home = { x: dock[0] * 100, y: dock[1] * 100 };
@@ -336,7 +341,7 @@
       const response = await fetch('/api/robots', { headers });
       if (!response.ok) throw Object.assign(Error(`HTTP ${response.status}`), { status: response.status });
       data = await response.json(); fetchedAt = Date.now();
-      days = groupByDay(data.missions); index = 0;
+      days = groupByDay(data.missions); index = firstReplayableDay(days);
       if (token()) {                                                     // the plan is private: fetch it with the session, not a bare <img> request
         const blob = await (await fetch(data.plan.image, { headers })).blob(); image.src = URL.createObjectURL(blob);
       } else image.src = data.plan.image;
