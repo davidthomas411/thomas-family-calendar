@@ -7,6 +7,8 @@ and the morning after a run the home page shows the map once by itself.
 ## How the data gets there
 
 - `api/robots.js` serves the runs (last 120 days) and the private images. Everything needs a family sign-in.
+  Data lives in the app's Vercel Blob store (`lib/robot-store.js`), not in the database: one JSON blob of runs,
+  one of sync state, and the images under unguessable URLs that only the function reads.
 - New runs come from the iRobot cloud (read-only): a daily Vercel cron calls `/api/robots?sync=1`, and a signed-in
   visit asks for a refresh when the data is more than 3 hours old (at most one attempt every 2 hours).
 - `lib/irobot.js` signs in and makes signed requests; `lib/robot-sync.js` adds runs it has not seen;
@@ -17,9 +19,9 @@ and the morning after a run the home page shows the map once by itself.
 ## Private files (not in this repository)
 
 The floor plan render, the pet and robot sprites, and the placement config describe the inside of the house.
-They live in the app's database (`robot_assets`), uploaded with:
+They live in the app's Vercel Blob store, uploaded with:
 
-    DATABASE_URL=... node scripts/robots-upload.js <folder with plan/ and recordings/>
+    BLOB_READ_WRITE_TOKEN=... node scripts/robots-upload.js <folder with plan/ and recordings/>
 
 ## Vercel environment variables
 
@@ -27,4 +29,5 @@ They live in the app's database (`robot_assets`), uploaded with:
 |---|---|
 | `IROBOT_EMAIL`, `IROBOT_PASSWORD` | the iRobot account used by the iRobot Home app |
 | `CRON_SECRET` | any long random string; Vercel sends it with the daily cron |
+| `BLOB_READ_WRITE_TOKEN` | already set by the Blob store |
 | `IROBOT_APP_ID` | optional; by default a stable id is derived from the account email |

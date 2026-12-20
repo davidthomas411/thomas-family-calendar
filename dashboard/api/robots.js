@@ -1,4 +1,5 @@
-// Cleaning map data. Family sign-in required for everything (the floor plan shows the inside of the house).
+// Cleaning map data, stored in Vercel Blob (see lib/robot-store.js). Family sign-in required for everything
+// (the floor plan shows the inside of the house).
 //   GET  /api/robots                    runs from the last 120 days, plus plan and sprite URLs
 //   GET  /api/robots?asset=floorplan    private images (floor plan, avatars)
 //   GET  /api/robots?sync=1             daily Vercel cron (Authorization: Bearer CRON_SECRET)
@@ -7,33 +8,9 @@ const crypto = require('crypto');
 const { verifyToken } = require('../lib/auth');
 const { createClient } = require('../lib/irobot');
 const { syncRobots } = require('../lib/robot-sync');
+const { createStore } = require('../lib/robot-store');
 
 const DAY = 86400000, KEEP_DAYS = 120, SYNC_GAP_MS = 2 * 60 * 60 * 1000;
-const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS robot_missions (id TEXT PRIMARY KEY, robot TEXT NOT NULL, start_time BIGINT NOT NULL, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
-  CREATE INDEX IF NOT EXISTS robot_missions_start ON robot_missions (start_time);
-  CREATE TABLE IF NOT EXISTS robot_assets (name TEXT PRIMARY KEY, content_type TEXT NOT NULL, version TEXT NOT NULL, data BYTEA NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
-  CREATE TABLE IF NOT EXISTS robot_state (id TEXT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());`;
-
-let schema;
-const pgStore = (pool) => ({
-  ensure() { if (!schema) schema = pool.query(SCHEMA).catch((e) => { schema = null; throw e; }); return schema; },
-  async knownMissionIds() { return new Set((await pool.query('SELECT id FROM robot_missions')).rows.map((r) => r.id)); },
-  async saveMission(m) {
-    await pool.query(`INSERT INTO robot_missions (id, robot, start_time, data) VALUES ($1, $2, $3, $4)
-      ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`, [m.id, m.robot, m.start, JSON.stringify(m)]);
-  },
-  async listMissions(sinceSeconds) {
-    return (await pool.query('SELECT data FROM robot_missions WHERE start_time > $1 ORDER BY start_time DESC', [sinceSeconds])).rows.map((r) => r.data);
-  },
-  async getState() { return (await pool.query("SELECT data FROM robot_state WHERE id = 'sync'")).rows[0]?.data || {}; },
-  async setState(patch) {
-    await pool.query(`INSERT INTO robot_state (id, data) VALUES ('sync', $1)
-      ON CONFLICT (id) DO UPDATE SET data = robot_state.data || EXCLUDED.data, updated_at = NOW()`, [JSON.stringify(patch)]);
-  },
-  async getAsset(name) { return (await pool.query('SELECT content_type, version, data FROM robot_assets WHERE name = $1', [name])).rows[0] || null; },
-  async assetVersions() { return Object.fromEntries((await pool.query('SELECT name, version FROM robot_assets')).rows.map((r) => [r.name, r.version])); },
-});
 
 const send = (res, status, payload) => {
   res.statusCode = status; res.setHeader('Content-Type', 'application/json'); res.setHeader('Cache-Control', 'private, no-store');
@@ -49,9 +26,8 @@ module.exports = async (req, res) => {
   if (!cron && !session) return send(res, 401, { error: 'Sign in to see the cleaning map.' });
   if (!['GET', 'POST'].includes(req.method)) { res.setHeader('Allow', 'GET, POST'); return send(res, 405, { error: 'Method not allowed' }); }
 
-  let store;
-  try { store = pgStore(require('../lib/db').pool); await store.ensure(); }
-  catch (error) { console.error('[robots] database', error.message); return send(res, 500, { error: 'The cleaning map could not be loaded.' }); }
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return send(res, 503, { error: 'Storage is not configured.' });
+  const store = createStore();
 
   try {
     if (url.searchParams.get('sync') === '1') {
@@ -87,7 +63,7 @@ module.exports = async (req, res) => {
       store.getAsset('config'), store.assetVersions(), store.getState(), store.listMissions(Math.floor((Date.now() - KEEP_DAYS * DAY) / 1000)),
     ]);
     if (!configRow) return send(res, 503, { error: 'Floor plan data has not been uploaded.' });
-    const config = JSON.parse(configRow.data.toString('utf8'));
+    const config = JSON.parse(configRow.data.toString('utf8'));   // placement config, uploaded with scripts/robots-upload.js
     const sprites = {};
     for (const [name, version] of Object.entries(versions)) if (name.startsWith('sprite-')) sprites[name.slice(7)] = `/api/robots?asset=${name}&v=${version}`;
     return send(res, 200, {
