@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {firstReplayableDay,snapTo,lastCleaned,morningAfter,groupByDay,runsInRange,describe,dayKey,planRoute,stepKitten,stepDog,blocksRobot}=require('../robots');
+const {newAnimal,locomote,dogLying,firstReplayableDay,snapTo,lastCleaned,morningAfter,groupByDay,runsInRange,describe,dayKey,planRoute,stepKitten,stepDog,blocksRobot}=require('../robots');
 const at=(iso)=>new Date(iso).getTime()/1000;
 const many=Array(600).fill(1);
 const runs=[
@@ -34,27 +34,37 @@ test('the replay route starts and ends at the dock and reaches every cleaned pat
   const hops=route.slice(1,-1).map((p,i)=>Math.hypot(p[0]-route[i][0],p[1]-route[i][1]));
   assert.ok(hops.filter(h=>h>61).length<=3,'the robot should mostly move to a neighbouring patch');
 });
-test('a kitten trails the robot, and bolts when the robot drives at it',()=>{
-  const robot={x:0,y:0,heading:0};
-  const behind={x:-300,y:0,heading:0,mood:'stalk',timer:9,side:1,gap:85,target:{x:0,y:0}};
-  for(let i=0;i<100;i++)stepKitten(behind,robot,0.05,60,()=>0.5);
-  assert.equal(behind.mood,'stalk');assert.ok(Math.hypot(behind.x,behind.y)<110,'it closes in to trail the robot');
-  const ahead={x:60,y:0,heading:0,mood:'stalk',timer:9,side:1,gap:85,target:{x:0,y:0}};
-  stepKitten(ahead,robot,0.05,60,()=>0.5);assert.equal(ahead.mood,'flee');
-  for(let i=0;i<20;i++)stepKitten(ahead,robot,0.05,60,()=>0.5);
-  assert.ok(ahead.x>150,'it runs away from the robot');
+test('an animal turns before it moves, speeds up gradually and arrives without overshooting',()=>{
+  const a=newAnimal(0,0,Math.PI,'walk');const p={turnRate:8,turnTolerance:1.1,accel:700,decel:1100,arrive:8,slowRadius:70,stride:24};
+  locomote(a,{x:300,y:0},150,0.05,p);
+  assert.ok(Math.hypot(a.x,a.y)<2,'facing the wrong way, it turns on the spot first');
+  let steps=0;while(!locomote(a,{x:300,y:0},150,0.05,p)&&steps<400)steps++;
+  assert.ok(steps<120&&steps>20,`took ${steps} steps`);assert.ok(a.x<=300&&a.x>290);assert.ok(a.phase>5,'gait phase advanced with distance');
 });
-test('the dog lies in the way, blocks the robot, then shuffles off',()=>{
-  const route=Array.from({length:60},(_,i)=>[i*30,0]),robot={x:0,y:0,heading:0};
-  const dog={x:200,y:200,heading:0,mood:'pick',timer:0,spot:-1,target:{x:0,y:0}};
-  for(let i=0;i<400&&dog.mood!=='lie';i++)stepDog(dog,robot,route,0,0.05,60,()=>0);
-  assert.equal(dog.mood,'lie');assert.deepEqual([dog.x,dog.y].map(Math.round),route[14]);
-  robot.x=dog.x-50;assert.equal(blocksRobot(dog,robot),true);
-  stepDog(dog,robot,route,12,0.05,60,()=>0);assert.equal(dog.mood,'startle');
-  for(let i=0;i<30;i++)stepDog(dog,robot,route,12,0.05,60,()=>0);
-  assert.equal(dog.mood,'shuffle');assert.equal(blocksRobot(dog,robot),false);
-  for(let i=0;i<200&&dog.mood!=='lie';i++)stepDog(dog,robot,route,12,0.05,60,()=>0);
-  assert.ok(Math.hypot(dog.x-robot.x,dog.y-robot.y)>100,'it ends up out of the way');
+test('a kitten trails the robot, and bolts when the robot drives at it',()=>{
+  const robot={x:0,y:0,heading:0,speed:0};
+  const behind=Object.assign(newAnimal(-300,0,0,'stalk'),{timer:9,side:1,gap:85,sprite:'cat1'});
+  for(let i=0;i<120;i++)stepKitten(behind,robot,0.05,60,()=>0.5);
+  assert.ok(Math.hypot(behind.x,behind.y)<110,'it closes in to trail the robot');assert.ok(['stalk','sit','freeze'].includes(behind.state));
+  const ahead=Object.assign(newAnimal(60,0,0,'stalk'),{timer:9,side:1,gap:85,sprite:'cat1'});
+  stepKitten(ahead,robot,0.05,60,()=>0.5);assert.equal(ahead.state,'flee');
+  for(let i=0;i<24;i++)stepKitten(ahead,robot,0.05,60,()=>0.5);
+  assert.ok(ahead.x>120,`it runs away from the robot (x=${ahead.x.toFixed(0)})`);
+  for(let i=0;i<60;i++)stepKitten(ahead,robot,0.05,60,()=>0.5);
+  assert.ok(['lookback','sit','stalk','freeze'].includes(ahead.state),'then stops and looks back');
+});
+test('the dog settles on the route, blocks the robot, then gets up and shuffles off',()=>{
+  const route=Array.from({length:60},(_,i)=>[i*30,0]),robot={x:0,y:0,heading:0,speed:0};
+  const dog=Object.assign(newAnimal(200,200,0,'pick'),{spot:-1});
+  for(let i=0;i<600&&dog.state!=='lie';i++)stepDog(dog,robot,route,0,0.05,60,()=>0);
+  assert.equal(dog.state,'lie');assert.ok(dogLying(dog));
+  assert.ok(dog.spot>=20&&Math.hypot(dog.x-route[dog.spot][0],dog.y-route[dog.spot][1])<45,'it lies near the spot it picked, well ahead of the robot');
+  robot.x=dog.x-50;robot.y=dog.y;assert.equal(blocksRobot(dog,robot),true);
+  stepDog(dog,robot,route,12,0.05,60,()=>0);assert.equal(dog.state,'startle');
+  for(let i=0;i<40&&blocksRobot(dog,robot);i++)stepDog(dog,robot,route,12,0.05,60,()=>0);
+  assert.equal(blocksRobot(dog,robot),false,'it gets out of the way within two seconds');
+  for(let i=0;i<400&&dog.state!=='lie';i++)stepDog(dog,robot,route,12,0.05,60,()=>0);
+  assert.equal(dog.state,'lie');assert.ok(Math.hypot(dog.x-robot.x,dog.y-robot.y)>100,'it ends up out of the way');
 });
 test('the home card names the last run, and the map shows itself once the morning after',()=>{
   const cells=Array(300).fill(1),names={roomba:'Roomba'};

@@ -63,67 +63,207 @@
     route.push(route[0]);                                              // drive home at the end
     return { route, reveal: owner.map((o) => rank[o]) };               // reveal[i]: route step at which fine cell i gets cleaned
   };
+  // ---- Animal motion -----------------------------------------------------------------------
+  // Built like game-animal locomotion: an animal turns before it moves, accelerates and brakes instead of
+  // jumping to speed, bobs with a gait tied to the distance it has covered, squashes before a leap and
+  // stretches during it, and its head tracks what it is watching. Behaviour is a small state machine
+  // with real pauses (a stalking cat freezes; a dog circles before it flops).
+  const TAU = Math.PI * 2;
+  const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  const moveToward = (pet, target, step) => {
-    const dx = target.x - pet.x, dy = target.y - pet.y, d = Math.hypot(dx, dy);
+  const angleTo = (a, b) => Math.atan2(b.y - a.y, b.x - a.x);
+  // The robot's own motion: a steady drive straight at the next patch (it is a machine, not an animal).
+  const moveToward = (who, target, step) => {
+    const dx = target.x - who.x, dy = target.y - who.y, d = Math.hypot(dx, dy);
     if (d < 1) return true;
     const move = Math.min(step, d);
-    pet.x += dx / d * move; pet.y += dy / d * move; pet.heading = Math.atan2(dy, dx);
+    who.x += dx / d * move; who.y += dy / d * move; who.heading = Math.atan2(dy, dx);
     return d <= step;
   };
-  // Kittens: trail the robot, sometimes dash in to pounce, and bolt when it turns toward them or they get too close.
+  const approach = (v, target, rate, dt) => v + Math.sign(target - v) * Math.min(Math.abs(target - v), rate * dt);
+  // Turn toward `want` at a limited rate; returns how far off the heading still is (radians, unsigned).
+  const turnToward = (a, want, rate, dt) => {
+    const d = wrap(want - a.heading), step = Math.min(Math.abs(d), rate * dt);
+    a.heading = wrap(a.heading + Math.sign(d) * step);
+    return Math.abs(d) - step;
+  };
+  const CAT = { turnRate: 8, turnTolerance: 1.1, accel: 700, decel: 1100, arrive: 8, slowRadius: 70, stride: 24 };
+  const DOG = { turnRate: 3.2, turnTolerance: 0.8, accel: 260, decel: 420, arrive: 14, slowRadius: 110, stride: 48 };
+  // Move an animal toward a point: turn first, speed up only when roughly facing it, slow down on arrival.
+  // Returns true once it has arrived.
+  const locomote = (a, target, maxSpeed, dt, p) => {
+    const dist = distance(a, target);
+    if (dist < p.arrive) { a.speed = approach(a.speed, 0, p.decel, dt); return true; }
+    const off = turnToward(a, angleTo(a, target), p.turnRate * (a.speed < 10 ? 1 : 0.55), dt);
+    const facing = Math.max(0, 1 - off / p.turnTolerance), slow = Math.min(1, dist / p.slowRadius);
+    const want = maxSpeed * facing * Math.max(slow, 0.15);
+    a.speed = approach(a.speed, want, want > a.speed ? p.accel : p.decel, dt);
+    const step = Math.min(a.speed * dt, dist);
+    a.x += Math.cos(a.heading) * step; a.y += Math.sin(a.heading) * step;
+    a.phase += step / p.stride;
+    return false;
+  };
+  const coast = (a, dt, p) => { a.speed = approach(a.speed, 0, p.decel, dt); const step = a.speed * dt; a.x += Math.cos(a.heading) * step; a.y += Math.sin(a.heading) * step; a.phase += step / p.stride; };
+  // Head: ease toward the thing being watched, within what a neck allows; small twitches when idle.
+  const lookAt = (a, target, dt, max = 0.95, rate = 7) => {
+    const want = target ? Math.max(-max, Math.min(max, wrap(angleTo(a, target) - a.heading))) : 0;
+    a.look = approach(a.look, want + (a.twitch || 0), rate, dt);
+  };
+  const easeTo = (a, key, target, rate, dt) => { a[key] = approach(a[key], target, rate, dt); };
+  const newAnimal = (x, y, heading, state) => ({ x, y, heading, speed: 0, phase: 0, look: 0, twitch: 0, lift: 0, stretch: 1, state, timer: 0, memo: {} });
+
+  // Kittens: trail the robot in short stalks with freezes, wind up and pounce when it is moving away,
+  // bolt when it turns on them, then stop and look back.
   const stepKitten = (cat, robot, dt, speed, random = Math.random, snap = (t) => t) => {
-    const d = distance(cat, robot);
-    const facing = d > 0 ? (Math.cos(robot.heading) * (cat.x - robot.x) + Math.sin(robot.heading) * (cat.y - robot.y)) / d : 1;
+    const d = distance(cat, robot), toCat = wrap(angleTo(robot, cat) - robot.heading);
+    const facingMe = Math.abs(toCat) < 0.5 && d < 110, tooClose = d < 40;
     cat.timer -= dt;
-    if (cat.mood !== 'flee' && ((facing > 0.4 && d < 95) || d < 38)) {
-      cat.mood = 'flee'; cat.timer = 1.1;
-      const away = Math.atan2(cat.y - robot.y, cat.x - robot.x) + (random() - 0.5);
-      cat.target = { x: cat.x + Math.cos(away) * 170, y: cat.y + Math.sin(away) * 170 };
-    } else if (cat.mood === 'flee' && cat.timer <= 0) { cat.mood = 'stalk'; cat.timer = 1.5 + random() * 2.5; }
-    else if (cat.mood === 'stalk' && cat.timer <= 0 && d < 190) { cat.mood = 'pounce'; cat.timer = 1.2; }
-    else if (cat.mood === 'pounce' && cat.timer <= 0) { cat.mood = 'stalk'; cat.timer = 1.5 + random() * 2.5; }
-    if (cat.mood === 'stalk') {
-      const back = robot.heading + Math.PI + cat.side * 0.55;
-      cat.target = { x: robot.x + Math.cos(back) * cat.gap, y: robot.y + Math.sin(back) * cat.gap };
-    } else if (cat.mood === 'pounce') cat.target = { x: robot.x, y: robot.y };
-    cat.target = snap(cat.target);
-    moveToward(cat, cat.target, speed * dt * (cat.mood === 'stalk' ? 1.5 : 3.2));
-    if (cat.mood === 'stalk' && distance(cat, cat.target) < 12) cat.heading = Math.atan2(robot.y - cat.y, robot.x - cat.x);   // sit and watch it
+    const flee = () => {
+      cat.state = 'flee'; cat.timer = 0.9 + random() * 0.5; cat.speed = Math.max(cat.speed, 40);
+      const away = angleTo(robot, cat) + (random() - 0.5) * 1.2;
+      cat.memo.target = snap({ x: cat.x + Math.cos(away) * (150 + random() * 80), y: cat.y + Math.sin(away) * (150 + random() * 80) });
+    };
+    if (cat.state !== 'flee' && cat.state !== 'recoil' && (facingMe || tooClose)) flee();
+    switch (cat.state) {
+      case 'sit': {                                                      // watching; head tracks the robot, with twitches
+        coast(cat, dt, CAT); lookAt(cat, robot, dt);
+        if (random() < dt * 0.7) cat.twitch = (random() - 0.5) * 0.4; cat.twitch *= Math.exp(-dt * 3);
+        if (cat.timer <= 0 && (d > cat.gap + 60 || random() < dt * 0.3)) { cat.state = 'stalk'; cat.timer = 2.5 + random() * 3; }
+        break;
+      }
+      case 'stalk': {                                                    // trot to catch up, then creep behind the robot, low and slow
+        const back = robot.heading + Math.PI + cat.side * 0.5;
+        cat.memo.target = snap({ x: robot.x + Math.cos(back) * cat.gap, y: robot.y + Math.sin(back) * cat.gap });
+        const near = d < cat.gap + 120;
+        // once near, keep pace with the robot (a creep when it is slow, a match when it drives); from far away, trot
+        const pace = near ? Math.max(speed * 0.5, Math.min(speed * 1.3, robot.speed * 1.08)) : speed * 1.7;
+        const arrived = locomote(cat, cat.memo.target, pace, dt, CAT);
+        lookAt(cat, robot, dt, 0.7); easeTo(cat, 'stretch', near ? 1.06 : 1.0, 0.5, dt);
+        if (arrived) { cat.state = 'sit'; cat.timer = 0.8 + random() * 2.5; }
+        else if (near && cat.timer <= 0) { cat.state = 'freeze'; cat.timer = 0.4 + random() * 0.8; }
+        else if (d < 200 && d > 70 && robot.speed > 20 && random() < dt * 0.5) { cat.state = 'windup'; cat.timer = 0.4; }
+        break;
+      }
+      case 'freeze': {                                                   // mid-stalk pause, eyes on the robot
+        coast(cat, dt, CAT); lookAt(cat, robot, dt);
+        if (cat.timer <= 0) { cat.state = 'stalk'; cat.timer = 2.5 + random() * 3; }
+        break;
+      }
+      case 'windup': {                                                   // crouch and wiggle before the leap
+        coast(cat, dt, CAT); turnToward(cat, angleTo(cat, robot), 9, dt); lookAt(cat, robot, dt, 0.3);
+        easeTo(cat, 'stretch', 0.86, 1.2, dt); cat.wiggle = Math.sin(cat.timer * 60) * 0.05;
+        if (cat.timer <= 0) {
+          cat.state = 'pounce'; cat.timer = 0.32; cat.wiggle = 0;
+          const lead = 0.3; cat.memo.target = { x: robot.x + Math.cos(robot.heading) * robot.speed * lead, y: robot.y + Math.sin(robot.heading) * robot.speed * lead };
+          cat.memo.from = { x: cat.x, y: cat.y }; cat.memo.leap = Math.min(distance(cat, cat.memo.target) - 28, 140);
+        }
+        break;
+      }
+      case 'pounce': {                                                   // one airborne leap: stretch out, land, bounce off
+        const t = 1 - Math.max(0, cat.timer) / 0.32, k = Math.min(1, t * 1.02);
+        const dir = angleTo(cat.memo.from, cat.memo.target);
+        cat.x = cat.memo.from.x + Math.cos(dir) * cat.memo.leap * k; cat.y = cat.memo.from.y + Math.sin(dir) * cat.memo.leap * k;
+        cat.heading = dir; cat.lift = 14 * 4 * k * (1 - k); cat.stretch = 1 + 0.35 * Math.sin(k * Math.PI); cat.speed = cat.memo.leap / 0.32;
+        if (cat.timer <= 0) { cat.state = 'recoil'; cat.timer = 0.35; cat.lift = 0; cat.stretch = 0.9; cat.speed = 0; }
+        break;
+      }
+      case 'recoil': {                                                   // tap, then spring back a step
+        easeTo(cat, 'stretch', 1, 1.5, dt); lookAt(cat, robot, dt);
+        const back = angleTo(robot, cat); cat.x += Math.cos(back) * 220 * dt; cat.y += Math.sin(back) * 220 * dt; cat.phase += 220 * dt / CAT.stride;
+        if (cat.timer <= 0) { cat.state = 'sit'; cat.timer = 1 + random() * 2; }
+        break;
+      }
+      case 'flee': {                                                     // burst away, then skid and turn to look back
+        const arrived = locomote(cat, cat.memo.target, speed * 3.2, dt, CAT);
+        easeTo(cat, 'stretch', 1.18, 1.0, dt); cat.lift = Math.max(0, Math.sin(cat.phase * TAU)) * 2.5 * Math.min(1, cat.speed / 150);
+        lookAt(cat, null, dt, 0.9, 10);
+        if (arrived || cat.timer <= 0) { cat.state = 'lookback'; cat.timer = 0.9 + random() * 1.5; cat.lift = 0; }
+        break;
+      }
+      default: {                                                        // lookback: brake, face the robot, settle
+        coast(cat, dt, CAT); easeTo(cat, 'stretch', 1, 1.0, dt);
+        if (cat.speed < 20) turnToward(cat, angleTo(cat, robot), 5, dt); lookAt(cat, robot, dt);
+        if (cat.timer <= 0) { cat.state = 'sit'; cat.timer = 0.5 + random() * 2; }
+      }
+    }
+    if (cat.state !== 'pounce' && cat.state !== 'flee') cat.lift = approach(cat.lift, 0, 60, dt);
+    if (cat.state !== 'windup') cat.wiggle = 0;
     return cat;
   };
-  // Dog: flops down somewhere on the robot's upcoming route, ignores it until it is nearly touching,
-  // then gets up after a moment and shuffles a little way off. The robot waits while the dog is in the way.
+
+  // Dog: walks to a spot on the robot's upcoming route, circles, flops and dozes (breathing, head tracking
+  // the robot when it comes near), ignores it until it is nearly touching, then startles, rises, shakes,
+  // shuffles a little way off and flops again. The robot waits while the dog is in its way.
   const stepDog = (dog, robot, route, at, dt, speed, random = Math.random, snap = (t) => t) => {
     const d = distance(dog, robot);
     dog.timer -= dt;
-    if (dog.mood === 'walk') {
-      if (moveToward(dog, dog.target, speed * dt * 1.1)) { dog.mood = 'lie'; dog.heading += 0.6; }
-    } else if (dog.mood === 'lie') {
-      if (d < 75) { dog.mood = 'startle'; dog.timer = 0.9; }
-      else if (dog.spot < at - 6 && dog.timer <= 0) dog.mood = 'pick';
-    } else if (dog.mood === 'startle') {
-      if (dog.timer <= 0) {
-        dog.mood = 'shuffle';
-        const away = Math.atan2(dog.y - robot.y, dog.x - robot.x) + (random() < 0.5 ? 1 : -1) * 0.9;
-        dog.target = snap({ x: dog.x + Math.cos(away) * 130, y: dog.y + Math.sin(away) * 130 });
+    switch (dog.state) {
+      case 'pick': {                                                     // a spot on the robot's upcoming route it can reach well before the robot does
+        let spot = Math.min(route.length - 2, Math.floor(at) + 24 + Math.floor(random() * 16));
+        for (let tries = 0; tries < 6 && spot < route.length - 2; tries += 1) {
+          const [sx, sy] = route[spot];
+          const dogTime = Math.hypot(sx - dog.x, sy - dog.y) / (speed * 1.05) + 3.5, robotTime = (spot - at) * 30 / Math.max(speed, 1);
+          if (dogTime < robotTime) break;
+          spot = Math.min(route.length - 2, spot + 10);
+        }
+        dog.spot = spot; dog.memo.target = { x: route[spot][0], y: route[spot][1] }; dog.state = 'walk'; break;
       }
-    } else if (dog.mood === 'shuffle') {
-      if (moveToward(dog, dog.target, speed * dt * 0.8)) { dog.mood = 'lie'; dog.timer = 3 + random() * 3; dog.spot = -1; }
+      case 'walk': {
+        lookAt(dog, d < 250 ? robot : null, dt, 0.8, 4);
+        if (locomote(dog, dog.memo.target, speed * 1.05, dt, DOG)) { dog.state = 'circle'; dog.timer = 1.2 + random() * 0.6; dog.memo.turn = random() < 0.5 ? 1 : -1; }
+        break;
+      }
+      case 'circle': {                                                   // the turn-around before lying down
+        dog.heading = wrap(dog.heading + dog.memo.turn * 4.2 * dt); dog.speed = 18;
+        dog.x += Math.cos(dog.heading) * dog.speed * dt; dog.y += Math.sin(dog.heading) * dog.speed * dt; dog.phase += dog.speed * dt / DOG.stride;
+        lookAt(dog, null, dt);
+        if (dog.timer <= 0) { dog.state = 'flop'; dog.timer = 0.5; dog.speed = 0; dog.stretch = 1.08; }
+        break;
+      }
+      case 'flop': {
+        easeTo(dog, 'stretch', 1, 0.4, dt);
+        if (dog.timer <= 0) { dog.state = 'lie'; dog.timer = 0; }
+        break;
+      }
+      case 'lie': {                                                      // dozing; breathing is drawn, the head lifts toward a nearby robot
+        lookAt(dog, d < 220 ? robot : null, dt, 0.9, 3);
+        if (d < 75) { dog.state = 'startle'; dog.timer = 0.55; dog.stretch = 0.94; }
+        else if (dog.spot >= 0 && dog.spot < at - 8 && random() < dt * 0.25) dog.state = 'pick';        // robot long gone past: find a new spot
+        break;
+      }
+      case 'startle': {                                                  // head snaps up, body tenses
+        lookAt(dog, robot, dt, 1.0, 14); easeTo(dog, 'stretch', 1.0, 0.6, dt);
+        if (dog.timer <= 0) { dog.state = 'rise'; dog.timer = 0.6; dog.stretch = 1.12; }
+        break;
+      }
+      case 'rise': {                                                     // up, with a stretch
+        easeTo(dog, 'stretch', 1, 0.5, dt); lookAt(dog, robot, dt);
+        if (dog.timer <= 0) { dog.state = random() < 0.6 ? 'shake' : 'shuffle'; dog.timer = dog.state === 'shake' ? 0.7 : 0; dog.memo.shake = 0;
+          const away = angleTo(robot, dog) + (random() < 0.5 ? 1 : -1) * 0.9;
+          dog.memo.target = snap({ x: dog.x + Math.cos(away) * (130 + random() * 60), y: dog.y + Math.sin(away) * (130 + random() * 60) }); }
+        break;
+      }
+      case 'shake': {                                                    // the full-body shake after getting up
+        dog.memo.shake += dt; dog.wiggle = Math.sin(dog.memo.shake * 48) * 0.16 * Math.sin(Math.min(1, dog.memo.shake / 0.7) * Math.PI);
+        if (dog.timer <= 0) { dog.state = 'shuffle'; dog.wiggle = 0; }
+        break;
+      }
+      default: {                                                        // shuffle: an unhurried walk away, then settle again
+        lookAt(dog, d < 200 ? robot : null, dt, 0.8, 4);
+        if (locomote(dog, dog.memo.target, speed * 0.7, dt, DOG)) { dog.state = 'circle'; dog.timer = 0.9 + random() * 0.6; dog.memo.turn = random() < 0.5 ? 1 : -1; dog.spot = -1; }
+      }
     }
-    if (dog.mood === 'pick') {
-      dog.spot = Math.min(route.length - 2, Math.floor(at) + 14 + Math.floor(random() * 16));
-      dog.target = { x: route[dog.spot][0], y: route[dog.spot][1] }; dog.mood = 'walk';
-    }
+    if (dog.state !== 'shake') dog.wiggle = 0;
     return dog;
   };
+  const dogLying = (dog) => dog.state === 'lie' || dog.state === 'startle' || (dog.state === 'flop' && dog.timer < 0.3);
   // Nearest point of the cleaned floor (the route's patches), so the animals never wander through walls or off the house.
   const snapTo = (route, reach = 25) => (t) => {
     let best = null, bestD = Infinity;
     for (const [x, y] of route) { const d = (x - t.x) ** 2 + (y - t.y) ** 2; if (d < bestD) { bestD = d; best = { x, y }; } }
     return best && bestD > reach * reach ? best : t;
   };
-  const blocksRobot = (dog, robot) => dog.mood !== 'shuffle' && distance(dog, robot) < 55;
+  const blocksRobot = (dog, robot) => (dog.state === 'lie' || dog.state === 'startle' || dog.state === 'rise' || dog.state === 'shake') && distance(dog, robot) < 55;
   // Home card text: the most recent run that left a map.
   const lastCleaned = (missions, names, now = new Date()) => {
     const run = [...missions].sort((a, b) => b.start - a.start).find(replayable);
@@ -139,7 +279,7 @@
     const yesterday = dayKey(now.getTime() / 1000 - 86400);
     return [...missions].sort((a, b) => b.cells.length - a.cells.length).find((m) => replayable(m) && dayKey(m.start) === yesterday) || null;
   };
-  if (typeof module !== 'undefined' && module.exports) module.exports = { firstReplayableDay, replayable, snapTo, lastCleaned, morningAfter, dayKey, groupByDay, runsInRange, describe, planRoute, stepKitten, stepDog, blocksRobot };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { newAnimal, locomote, dogLying, firstReplayableDay, replayable, snapTo, lastCleaned, morningAfter, dayKey, groupByDay, runsInRange, describe, planRoute, stepKitten, stepDog, blocksRobot };
   if (typeof document === 'undefined') return;
 
   const $ = (id) => document.getElementById(id);
@@ -237,36 +377,54 @@
       const img = new Image(); img.src = URL.createObjectURL(await response.blob()); await img.decode(); sprites[name] = img;
     } catch (error) { /* keep the fallback shape */ }
   });
-  // Draw a sprite `length` cm long, with a soft shadow on the floor under it.
-  const stamp = (ctx, scale, who, name, length, lift = 3, fallback) => {
-    const img = sprites[name];
-    if (!img) { at(ctx, scale, who, 1, fallback); return; }
+  // Where each animal's neck is, as a fraction of its sprite; the head layer turns about this point.
+  const PIVOT = { cat1: [0.832, 0.5], cat2: [0.832, 0.5], dog: [0.682, 0.5] };
+  // Draw a body (and optional head layer) `length` cm long at `who`, with the pose cues the motion system
+  // produces: gait bob and sway from `phase`, squash/stretch along the heading, a hop (`lift`) that lifts
+  // the body off its shadow, a shake/wiggle, and the head turned by `look`.
+  const stamp = (ctx, scale, who, body, head, length, opts = {}) => {
+    const img = sprites[body];
+    if (!img) { at(ctx, scale, who, 1, opts.fallback || (() => {})); return; }
     const w = length * scale, h = w * img.height / img.width;
+    const moving = Math.min(1, (who.speed || 0) / (opts.trot || 120));
+    const gait = Math.sin((who.phase || 0) * TAU), gait2 = Math.sin((who.phase || 0) * TAU * 2);
+    const sway = (opts.sway || 0.07) * gait * moving + (who.wiggle || 0);
+    const breathe = opts.breathe ? 1 + 0.012 * Math.sin(performance.now() / 1000 * 1.6 * TAU) : 1;
+    const stretch = (who.stretch || 1) * (1 + 0.025 * gait2 * moving), lift = who.lift || 0;
     ctx.save(); ctx.translate(who.x * scale, who.y * scale);
-    ctx.save(); ctx.translate(lift * scale * 0.6, lift * scale); ctx.rotate(who.heading);
-    ctx.filter = `blur(${Math.max(1, lift * scale * 0.7)}px)`; ctx.globalAlpha = 0.38; ctx.fillStyle = '#000';
+    // shadow: grows soft and offset as the body lifts off the floor
+    ctx.save(); ctx.translate((3 + lift) * scale * 0.5, (3 + lift) * scale * 0.9); ctx.rotate(who.heading);
+    ctx.filter = `blur(${Math.max(1, (2 + lift * 0.8) * scale)}px)`; ctx.globalAlpha = Math.max(0.12, 0.38 - lift * 0.012); ctx.fillStyle = '#000';
     ctx.beginPath(); ctx.ellipse(0, 0, w * 0.46, h * 0.4, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
-    ctx.rotate(who.heading); ctx.drawImage(img, -w / 2, -h / 2, w, h); ctx.restore();
+    ctx.rotate(who.heading + sway);
+    ctx.translate(0, gait * 1.2 * scale * moving);                      // slight lateral footfall shift
+    const grow = 1 + lift * 0.006;                                        // nearer the camera while airborne
+    ctx.scale(stretch * grow * breathe, grow / Math.sqrt(stretch) * (2 - breathe));
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    const headImg = head && sprites[head];
+    if (headImg) {
+      const [px, py] = PIVOT[opts.pivot || body] || [0.8, 0.5];
+      const cx = -w / 2 + px * w, cy = -h / 2 + py * h;
+      ctx.translate(cx, cy); ctx.rotate(who.look || 0); ctx.translate(-cx, -cy);
+      ctx.drawImage(headImg, -w / 2, -h / 2, w, h);
+    }
+    ctx.restore();
   };
-  const drawRobot = (ctx, scale, robot, kind) => stamp(ctx, scale, robot, kind === 'braava' ? 'braava' : 'roomba', kind === 'braava' ? 34 : 44, 2,
-    () => { oval(ctx, 0, 0, 22, 22, '#23272e'); oval(ctx, 14, 0, 3, 3, '#6ee7a0'); });
-  const drawCat = (ctx, scale, cat, time) => {
-    const sway = { ...cat, heading: cat.heading + Math.sin(time * (cat.mood === 'stalk' ? 3 : 14) + cat.side) * 0.07 };   // body wiggle as it trots
-    stamp(ctx, scale, sway, cat.sprite, cat.mood === 'flee' ? 68 : 62, 3, () => { oval(ctx, 0, 0, 22, 11, cat.fur); oval(ctx, 22, 0, 10, 10, cat.fur); });
-  };
-  const drawDog = (ctx, scale, dog, time) => {
-    const lying = dog.mood === 'lie' || dog.mood === 'startle';
-    const sway = lying ? dog : { ...dog, heading: dog.heading + Math.sin(time * 7) * 0.05 };
-    stamp(ctx, scale, sway, lying ? 'dog_lie' : 'dog_stand', 125, lying ? 2 : 5, () => { oval(ctx, 0, 0, 46, 20, '#e8cc86'); oval(ctx, 50, 0, 16, 14, '#ecd391'); });
+  const drawRobot = (ctx, scale, robot, kind) => stamp(ctx, scale, { ...robot, speed: 0, phase: 0 }, kind === 'braava' ? 'braava' : 'roomba', null, kind === 'braava' ? 34 : 44,
+    { sway: 0, fallback: () => { oval(ctx, 0, 0, 22, 22, '#23272e'); oval(ctx, 14, 0, 3, 3, '#6ee7a0'); } });
+  const drawCat = (ctx, scale, cat) => stamp(ctx, scale, cat, cat.sprite, `${cat.sprite}_head`, 62, { trot: 150, sway: 0.08, fallback: () => { oval(ctx, 0, 0, 22, 11, cat.fur); oval(ctx, 22, 0, 10, 10, cat.fur); } });
+  const drawDog = (ctx, scale, dog) => {
+    const lying = dogLying(dog);
+    stamp(ctx, scale, lying ? { ...dog, speed: 0, phase: 0 } : dog, lying ? 'dog_lie' : 'dog_stand', 'dog_head', 125,
+      { pivot: 'dog', trot: 110, sway: 0.06, breathe: lying, fallback: () => { oval(ctx, 0, 0, 46, 20, '#e8cc86'); oval(ctx, 50, 0, 16, 14, '#ecd391'); } });
   };
   const drawCast = (ctx, scale) => {
-    const time = replay.time;
-    drawDog(ctx, scale, replay.dog, time);
+    drawDog(ctx, scale, replay.dog);
     drawRobot(ctx, scale, replay.robot, replay.run.robot);
-    replay.cats.forEach((cat) => drawCat(ctx, scale, cat, time));
+    replay.cats.forEach((cat) => drawCat(ctx, scale, cat));
   };
 
-  // ---- Replay loop: the whole run plays in about 50 seconds whatever its size.
+  // ---- Replay loop: the whole run plays in about a minute whatever its size.
   const startReplay = () => {
     stopReplay();
     if (!data || !days.length || span !== 1) return;
@@ -275,13 +433,13 @@
     const dock = data.robots.find((r) => r.id === run.robot).dock, plan = planRoute(run.cells, dock);
     const home = { x: dock[0] * 100, y: dock[1] * 100 };
     replay = {
-      run, plan, snap: snapTo(plan.route), at: 0, time: 0, playing: true, speed: Math.max(60, plan.route.length * 30 / 50),      // centimetres per second
-      robot: { ...home, heading: 0 },
+      run, plan, snap: snapTo(plan.route), at: 0, time: 0, playing: true, speed: Math.min(160, Math.max(60, plan.route.length * 30 / 60)),   // centimetres per second: the run plays in about a minute, never faster than a brisk walk
+      robot: { ...home, heading: 0, speed: 0 },
       cats: [
-        { x: home.x - 90, y: home.y + 60, heading: 0, mood: 'stalk', timer: 2, side: 1, gap: 85, fur: '#8a8f98', sprite: 'cat1', target: home },
-        { x: home.x - 60, y: home.y - 90, heading: 0, mood: 'stalk', timer: 3.5, side: -1, gap: 120, fur: '#2f2f33', sprite: 'cat2', target: home },
+        Object.assign(newAnimal(home.x - 90, home.y + 60, 0.4, 'sit'), { timer: 1.5, side: 1, gap: 85, fur: '#8a8f98', sprite: 'cat1' }),
+        Object.assign(newAnimal(home.x - 60, home.y - 90, -0.6, 'sit'), { timer: 3, side: -1, gap: 120, fur: '#2f2f33', sprite: 'cat2' }),
       ],
-      dog: { x: home.x + 150, y: home.y + 40, heading: 2.4, mood: 'pick', timer: 0, spot: -1, target: home },
+      dog: Object.assign(newAnimal(home.x + 150, home.y + 40, 2.4, 'pick'), { spot: -1 }),
     };
     let last = performance.now();
     const tick = (now) => {
@@ -298,11 +456,14 @@
     replay.time += dt;
     replay.cats.forEach((cat) => stepKitten(cat, robot, dt, replay.speed, Math.random, replay.snap));
     stepDog(replay.dog, robot, route, replay.at, dt, replay.speed, Math.random, replay.snap);
-    if (blocksRobot(replay.dog, robot)) return;                         // nose to nose with the dog: wait
+    if (blocksRobot(replay.dog, robot)) { robot.speed = 0; return; }   // nose to nose with the dog: wait
     const next = route[Math.min(route.length - 1, Math.floor(replay.at) + 1)];
+    const before = { x: robot.x, y: robot.y };
     if (moveToward(robot, { x: next[0], y: next[1] }, replay.speed * dt)) replay.at = Math.floor(replay.at) + 1;
+    robot.speed = distance(before, robot) / Math.max(dt, 1e-3);
     if (replay.at >= route.length - 1) replay.playing = false;          // back on the dock
   };
+  if (typeof window !== 'undefined') window.robotsReplay = () => replay;   // read-only peek for debugging
   const stopReplay = () => { if (frame) cancelAnimationFrame(frame); frame = 0; replay = null; };
   const calm = () => Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
