@@ -1,10 +1,11 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {snapTo,lastCleaned,morningAfter,groupByDay,runsInRange,describe,dayKey,planRoute,stepKitten,stepDog,blocksRobot}=require('../robots');
+const {firstReplayableDay,snapTo,lastCleaned,morningAfter,groupByDay,runsInRange,describe,dayKey,planRoute,stepKitten,stepDog,blocksRobot}=require('../robots');
 const at=(iso)=>new Date(iso).getTime()/1000;
+const many=Array(600).fill(1);
 const runs=[
-  {id:'a',robot:'roomba',start:at('2026-12-17T15:00:00'),done:'stuck',runM:34,sqft:203,cells:[1,2],fit:0.9},
-  {id:'b',robot:'braava',start:at('2026-12-17T17:00:00'),done:'ok',runM:60,sqft:150,cells:[1,2]},
+  {id:'a',robot:'roomba',start:at('2026-12-17T15:00:00'),done:'stuck',runM:34,sqft:203,cells:many,fit:0.9},
+  {id:'b',robot:'braava',start:at('2026-12-17T17:00:00'),done:'ok',runM:60,sqft:150,cells:many},
   {id:'c',robot:'roomba',start:at('2026-12-05T10:00:00'),done:'ok',runM:44,sqft:264,cells:[],fit:0.4},
 ];
 test('runs are grouped by local day, newest first',()=>{
@@ -22,7 +23,7 @@ test('a run is described in plain words, including a missing map',()=>{
   const names={roomba:'Roomba',braava:'Braava jet'};
   assert.match(describe(runs[0],names),/^Roomba · .* · Got stuck · 34 min cleaning · 203 sq ft$/);
   assert.match(describe(runs[2],names),/Finished .* no map saved$/);
-  assert.match(describe({...runs[2],cells:[1,2]},names),/placement uncertain$/);
+  assert.match(describe({...runs[2],cells:many},names),/placement uncertain$/);
 });
 test('the replay route starts and ends at the dock and reaches every cleaned patch',()=>{
   const cells=[];for(let x=0;x<300;x+=10)for(let y=0;y<200;y+=10)cells.push(100+x,100+y);
@@ -70,4 +71,11 @@ test('animals keep to the cleaned floor',()=>{
   const snap=snapTo([[0,0],[30,0],[60,0]]);
   assert.deepEqual(snap({x:40,y:5}),{x:40,y:5},'already on the floor');
   assert.deepEqual(snap({x:200,y:150}),{x:60,y:0},'pulled back from beyond a wall');
+});
+test('the map opens on the newest day whose run is big enough to replay',()=>{
+  const big=Array(600).fill(1),tiny=Array(40).fill(1);
+  const days=groupByDay([{id:'t',robot:'braava',start:at('2026-12-19T14:00:00'),cells:tiny},{id:'r',robot:'roomba',start:at('2026-12-17T12:00:00'),cells:big}]);
+  assert.equal(firstReplayableDay(days),1);
+  assert.equal(firstReplayableDay(groupByDay([{id:'t',robot:'braava',start:at('2026-12-19T14:00:00'),cells:tiny}])),0,'falls back to the newest day');
+  assert.match(describe({robot:'braava',start:at('2026-12-19T14:00:00'),done:'cncl',runM:2,sqft:1,cells:tiny},{braava:'Braava jet'}),/too short to replay$/);
 });
