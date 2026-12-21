@@ -24,7 +24,7 @@ const syncRobots = async ({ client, store, config, now = Date.now(), budgetMs = 
       const [pmapId, version] = Object.entries((h.pmaps || [])[0] || {})[0] || [];
       if (pmapId) {
         const umf = await client.getJson(session, `/v1/${blid}/pmaps/${encodeURIComponent(pmapId)}/versions/${encodeURIComponent(version)}/umf?activeDetails=2`, { allowMissing: true });
-        if (umf) Object.assign(record, placeMission(robot, umf, config, grid));
+        if (umf) Object.assign(record, placeMission(robot, umf, config, grid, pmapId), { pmapId });
         else if (now / 1000 - h.startTime < retryDays * 86400) { pending += 1; continue; }   // map may not be uploaded yet: try again later
       }
       await store.saveMission(record); known.add(record.id); added += 1;

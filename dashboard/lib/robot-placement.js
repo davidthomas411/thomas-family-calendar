@@ -20,7 +20,10 @@ const coverageOf = (umf) => {
   const coords = (layer && layer.geometry && layer.geometry.coordinates) || [];
   const points = new Float64Array(coords.length * 2);
   coords.forEach(([x, y], i) => { points[2 * i] = x; points[2 * i + 1] = y; });
-  return { points, resolution: map.map_header.resolution, orientation: map.map_header.robot_orientation_rad };
+  const poses = Object.fromEntries((map.poses2d || []).map((q) => [q.id, q]));
+  const dockId = map.typed_poses && map.typed_poses.dock_poses && map.typed_poses.dock_poses.geometry.ids[0];
+  const dock = dockId && poses[dockId] ? { at: poses[dockId].coordinates, ori: poses[dockId].ori_rad } : null;
+  return { points, resolution: map.map_header.resolution, orientation: map.map_header.robot_orientation_rad, dock };
 };
 // Best rotation/scale/shift of `points` about `origin` (robot frame) when `origin` sits at `dock` (plan metres).
 const anchoredFit = (points, origin, dock, thetas, scales, shifts, grid) => {
@@ -42,7 +45,13 @@ const anchoredFit = (points, origin, dock, thetas, scales, shifts, grid) => {
 };
 const range = (from, to, step) => { const out = []; for (let v = from; v <= to + 1e-9; v += step) out.push(Math.round(v * 1000) / 1000); return out; };
 
-const placeMission = (robot, umf, config, grid = decodeGrid(config.grid)) => {
+// The Braava keeps one frame per saved map, but a map can be re-saved turned around, so each run is first
+// re-anchored on its own dock (position and heading) into the frame its fit was made in.
+const braavaFitFor = (config, pmapId) => {
+  const fits = config.braavaFits || (config.braava ? [config.braava] : []);
+  return fits.find((f) => f.pmapId && f.pmapId === pmapId) || fits[fits.length - 1];       // unknown map: newest fit
+};
+const placeMission = (robot, umf, config, grid = decodeGrid(config.grid), pmapId = null) => {
   const cov = coverageOf(umf);
   if (!cov || !cov.points.length) return { cells: [], cell: 0.1 };
   const { points } = cov, n = points.length / 2, cells = new Array(n * 2);
@@ -57,12 +66,21 @@ const placeMission = (robot, umf, config, grid = decodeGrid(config.grid)) => {
     }
     return { cells, cell: Math.round(cov.resolution * r.scale * 1000) / 1000, fit: Math.round(fit.score * 100) / 100 };
   }
-  const b = config.braava, c = Math.cos(b.theta * Math.PI / 180), s = Math.sin(b.theta * Math.PI / 180);
+  const b = braavaFitFor(config, pmapId), c = Math.cos(b.theta * Math.PI / 180), s = Math.sin(b.theta * Math.PI / 180);
+  const useDock = cov.dock && typeof b.dockOri === 'number';
+  const origin = useDock ? cov.dock.at : b.dockRobot, turn = useDock ? b.dockOri - cov.dock.ori : 0;
+  const ct = Math.cos(turn), st = Math.sin(turn);
   for (let i = 0; i < n; i += 1) {
-    const x = (points[2 * i] - b.dockRobot[0]) * b.sx, y = (points[2 * i + 1] - b.dockRobot[1]) * b.sy;
+    const px = points[2 * i] - origin[0], py = points[2 * i + 1] - origin[1];
+    const x = (ct * px - st * py) * b.sx, y = (st * px + ct * py) * b.sy;           // into the fit's frame, then its stretch
     toPlan(i, c * x - s * y + b.t[0], s * x + c * y + b.t[1]);
   }
-  return { cells, cell: Math.round(cov.resolution * Math.max(b.sx, b.sy) * 1000) / 1000 };
+  // sanity check: a run that mostly lands outside the house was placed with the wrong fit (a map we have no fit for)
+  let inside = 0;
+  for (let i = 0; i < n; i += 1) if (cellScore(grid, config.plan.x1 - cells[2 * i + 1] / 100, config.plan.y1 - cells[2 * i] / 100) > -1) inside += 1;
+  const share = n ? inside / n : 1;
+  if (share < 0.9) return { cells: [], cell: 0.1, unplaced: true, inside: Math.round(share * 100) / 100 };
+  return { cells, cell: Math.round(cov.resolution * Math.max(b.sx, b.sy) * 1000) / 1000, inside: Math.round(share * 100) / 100 };
 };
 
 // Walkable floor for the replay's animals, on the plan image in `cellCm` squares (row = down, col = right):
@@ -96,4 +114,4 @@ const walkGrid = (config, { cellCm = 10, threshold = 0.5 } = {}, grid = decodeGr
   return { cell: cellCm, cols, rows, data: bits.toString('base64') };
 };
 
-module.exports = { decodeGrid, cellScore, coverageOf, anchoredFit, placeMission, walkGrid };
+module.exports = { braavaFitFor, decodeGrid, cellScore, coverageOf, anchoredFit, placeMission, walkGrid };

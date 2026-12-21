@@ -33,4 +33,4 @@ http.createServer(async (req, res) => {
     if (!fs.existsSync(target) || !fs.statSync(target).isFile()) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': types[path.extname(target)] || 'application/octet-stream' }); fs.createReadStream(target).pipe(res);
   } catch { res.writeHead(502); res.end('Preview could not reach the data source.'); }
-}).listen(8765, '127.0.0.1', () => console.log('Local: http://127.0.0.1:8765'));
+}).listen(Number(process.env.PORT) || 8765, '127.0.0.1', () => console.log(`Local: http://127.0.0.1:${Number(process.env.PORT) || 8765}`));
