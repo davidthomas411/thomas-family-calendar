@@ -33,7 +33,8 @@
     const parts = [`${names[m.robot] || m.robot} · ${time}`, OUTCOMES[m.done] || m.done || ''];
     if (m.runM) parts.push(`${m.runM} min cleaning`);
     if (m.sqft) parts.push(`${m.sqft} sq ft`);
-    if (!m.cells.length) parts.push('no map saved');
+    if (m.unplaced) parts.push('map not placed');
+    else if (!m.cells.length) parts.push('no map saved');
     else if (!replayable(m)) parts.push('too short to replay');
     else if (typeof m.fit === 'number' && m.fit < 0.7) parts.push('placement uncertain');
     return parts.filter(Boolean).join(' · ');

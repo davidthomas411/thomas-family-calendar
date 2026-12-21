@@ -46,3 +46,17 @@ test('requests are signed with AWS Signature Version 4, and the app id is stable
   assert.match(h.Authorization,/^AWS4-HMAC-SHA256 Credential=AKID\/20261219\/us-east-1\/execute-api\/aws4_request, SignedHeaders=host;x-amz-date;x-amz-security-token, Signature=[0-9a-f]{64}$/);
   assert.equal(appIdFor('A@x.com'),appIdFor(' a@X.com'));assert.match(appIdFor('a@x.com'),/^ANDROID-[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/);
 });
+test('a Braava run on a map saved turned around lands in the same place, via its own dock',()=>{
+  const cfg={...config,braavaFits:[{pmapId:'OLD',dockRobot:[1,1],dockOri:0,theta:90,sx:2,sy:1,t:[0.5,0.5]},{pmapId:'NEW',dockRobot:[0,0],dockOri:0,theta:0,sx:1,sy:1,t:[1,1]}]};
+  const withDock=(coords,at,ori)=>({maps:[{map_header:{resolution:0.1,robot_orientation_rad:0},poses2d:[{id:'d',coordinates:at,ori_rad:ori}],typed_poses:{dock_poses:{geometry:{ids:['d']}}},layers:[{layer_type:'coverage',geometry:{coordinates:coords}}]}]});
+  const a=placeMission('braava',withDock([[0.5,0]],[0,0],0),cfg,undefined,'NEW').cells;
+  const b=placeMission('braava',withDock([[-0.5,0]],[0,0],Math.PI),cfg,undefined,'NEW').cells;   // same spot, frame turned 180 degrees
+  assert.deepEqual(a,b);
+  assert.deepEqual(placeMission('braava',withDock([[1.5,1]],[1,1],0),cfg,undefined,'OLD').cells,[50,150],'old map keeps its own fit');
+  assert.deepEqual(placeMission('braava',withDock([[0.5,0]],[0,0],0),cfg,undefined,'SOMETHING-ELSE').cells,a,'an unknown map uses the newest fit');
+});
+test('a Braava run that would land mostly outside the house is not drawn',()=>{
+  const cfg={...config,braavaFits:[{pmapId:'NEW',dockRobot:[0,0],dockOri:0,theta:0,sx:1,sy:1,t:[1,1]}]};
+  const r=placeMission('braava',{maps:[{map_header:{resolution:0.1,robot_orientation_rad:0},layers:[{layer_type:'coverage',geometry:{coordinates:[[5,5],[6,6],[0.1,0.1]]}}]}]},cfg,undefined,'NEW');
+  assert.equal(r.unplaced,true);assert.deepEqual(r.cells,[]);
+});
